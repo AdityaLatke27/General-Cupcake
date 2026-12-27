@@ -122,6 +122,52 @@ int evaluate(const Board& board) {
     return board.sideToMove() == Color::WHITE ? score : -score;
 }
 
+// ---------- static exchange evaluation ----------
+// True if the capture sequence started by m wins at least `threshold` for the mover.
+bool see(const Board& board, Move m, int threshold) {
+    if (m.typeOf() != Move::NORMAL) return 0 >= threshold;   // promotions, en passant, castling
+    static const int V[7] = {100, 320, 335, 500, 900, 20000, 0};
+    Square from = m.from(), to = m.to();
+    int swap = V[static_cast<int>(board.at<PieceType>(to))] - threshold;
+    if (swap < 0) return false;                  // even a free capture is not enough
+    swap = V[static_cast<int>(board.at<PieceType>(from))] - swap;
+    if (swap <= 0) return true;                  // enough even if we lose the piece
+
+    auto bb = [&](PieceType t) { return board.pieces(t).getBits(); };
+    uint64_t diag = bb(PieceType::BISHOP) | bb(PieceType::QUEEN);
+    uint64_t line = bb(PieceType::ROOK) | bb(PieceType::QUEEN);
+    uint64_t occ = (board.us(Color::WHITE) | board.us(Color::BLACK)).getBits();
+    occ &= ~((1ULL << from.index()) | (1ULL << to.index()));
+    uint64_t attackers =
+        (attacks::pawn(Color::BLACK, to).getBits() & board.pieces(PieceType::PAWN, Color::WHITE).getBits())
+      | (attacks::pawn(Color::WHITE, to).getBits() & board.pieces(PieceType::PAWN, Color::BLACK).getBits())
+      | (attacks::knight(to).getBits() & bb(PieceType::KNIGHT))
+      | (attacks::king(to).getBits() & bb(PieceType::KING))
+      | (attacks::bishop(to, Bitboard(occ)).getBits() & diag)
+      | (attacks::rook(to, Bitboard(occ)).getBits() & line);
+
+    Color stm = board.sideToMove();
+    bool result = true;
+    while (true) {
+        stm = ~stm;
+        attackers &= occ;
+        uint64_t mine = attackers & board.us(stm).getBits();
+        if (!mine) break;
+        result = !result;
+        int p = 0;                               // least valuable attacker
+        uint64_t set = 0;
+        for (; p < 6; ++p)
+            if ((set = mine & bb(PieceType(static_cast<PieceType::underlying>(p))))) break;
+        if (p == 5)                              // a king may not capture into check
+            return (attackers & board.us(~stm).getBits()) ? !result : result;
+        if ((swap = V[p] - swap) < static_cast<int>(result)) break;
+        occ &= ~(set & (~set + 1));
+        if (p == 0 || p == 2 || p == 4) attackers |= attacks::bishop(to, Bitboard(occ)).getBits() & diag;
+        if (p == 3 || p == 4) attackers |= attacks::rook(to, Bitboard(occ)).getBits() & line;
+    }
+    return result;
+}
+
 // ---------- search ----------
 enum Flag : uint8_t { EXACT, LOWER, UPPER };
 struct TTEntry { uint64_t key = 0; uint16_t move = 0; int16_t score = 0; int8_t depth = 0; uint8_t flag = 0; };
@@ -156,7 +202,8 @@ struct Engine {
             if (m.move() == ttMove) s = 10000000;
             else if (board.isCapture(m)) {
                 int victim = m.typeOf() == Move::ENPASSANT ? 100 : value(board.at<PieceType>(m.to()));
-                s = 1000000 + 10 * victim - value(board.at<PieceType>(m.from()));
+                s = (see(board, m, 0) ? 1000000 : -1000000)     // losing captures go last
+                    + 10 * victim - value(board.at<PieceType>(m.from()));
             } else if (m.typeOf() == Move::PROMOTION) s = 900000 + value(m.promotionType());
             else if (m == killers[ply][0]) s = 800000;
             else if (m == killers[ply][1]) s = 790000;
@@ -191,6 +238,7 @@ struct Engine {
             if (!inCheck && m.typeOf() != Move::PROMOTION) {
                 int victim = m.typeOf() == Move::ENPASSANT ? 100 : value(board.at<PieceType>(m.to()));
                 if (stand + victim + 200 <= alpha) continue;
+                if (!see(board, m, 0)) continue;
             }
             board.makeMove(m);
             int score = -quiesce(board, -beta, -alpha, ply + 1);
