@@ -1,0 +1,11 @@
+# build output
+/chessbot
+*.exe
+
+# python
+__pycache__/
+
+# training and match output
+python/games/
+python/candidate.json
+*.log
