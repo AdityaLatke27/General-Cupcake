@@ -423,7 +423,7 @@ int main() {
             int64_t inc = board.sideToMove() == Color::WHITE ? wi : bi;
             if (movetime >= 0) soft = hard = std::max<int64_t>(5, movetime - 30);
             else if (left >= 0) {
-                int64_t avail = std::max<int64_t>(0, left - 50);
+                int64_t avail = std::max<int64_t>(0, left - 250);   // reserve for lag
                 soft = std::max<int64_t>(5, std::min(avail / std::max<int64_t>(1, mtg) + inc * 8 / 10, avail / 2));
                 hard = std::max<int64_t>(5, std::min(soft * 3, avail * 6 / 10));
                 clocked = true;
