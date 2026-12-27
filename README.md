@@ -29,8 +29,16 @@ First result: C++ vs Python v2, 39 wins, 1 draw, 0 losses (40 games, 0.3 s per m
 | `match.py` | Plays two engines against each other |
 | `python/` | Python engines (`v2`, `v3`) and `learn.py`, which tunes v3's piece-square values |
 
+## Results
+
+| Change | Test | Score | Merged |
+|---|---|---|---|
+| Static exchange evaluation | 800 games, 0.1 s/move | 55.8% | yes |
+| 250 ms clock reserve (`time-reserve` branch) | 200 games, 3+0.02 | 50.5%, no time losses either side | no |
+
 ## Next
 
-1. Bigger time reserve for fast games
-2. Static exchange evaluation and better history-based move ordering
-3. Neural network evaluation (NNUE style)
+1. Mobility bonus
+2. Countermove and capture history
+3. King attack evaluation
+4. Neural network evaluation (NNUE style)
