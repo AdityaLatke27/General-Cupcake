@@ -184,9 +184,13 @@ using Clock = std::chrono::steady_clock;
 
 struct Engine {
     nnue::Accumulator acc;
+    struct Cached { uint64_t key; int score; };
+    std::vector<Cached> evals = std::vector<Cached>(1 << 17, Cached{0, 0});   // network scores
 
     int evaluate(const Board& board) {
         if (!network.loaded) return handEval(board);
+        Cached& slot = evals[board.hash() & (evals.size() - 1)];
+        if (slot.key == board.hash()) return slot.score;
         int score = acc.evaluate(network, board);
         int phase = 0, diff = 0;
         for (int p = 0; p < 5; ++p) {
@@ -196,7 +200,9 @@ struct Engine {
             diff += MG_VAL[p] * (w - b);
         }
         int mop = mopUp(board, phase, diff);
-        return score + (board.sideToMove() == Color::WHITE ? mop : -mop);
+        score += board.sideToMove() == Color::WHITE ? mop : -mop;
+        slot = Cached{board.hash(), score};
+        return score;
     }
     std::vector<TTEntry> tt = std::vector<TTEntry>(1 << 22);   // about 64 MB
     int history[2][64][64] = {};
@@ -209,13 +215,14 @@ struct Engine {
     void newGame() {
         std::fill(tt.begin(), tt.end(), TTEntry{});
         std::memset(history, 0, sizeof history);
+        std::fill(evals.begin(), evals.end(), Cached{0, 0});
     }
     void tick() {
         if ((++nodes & 1023) == 0 && (stop || Clock::now() >= hard)) throw Timeout{};
     }
     static int value(PieceType t) { return MG_VAL[static_cast<int>(t)]; }
 
-    void order(const Board& board, Movelist& moves, uint16_t ttMove, int ply) {
+    void order(const Board& board, Movelist& moves, uint16_t ttMove, int ply, int* losing = nullptr) {
         int side = board.sideToMove() == Color::WHITE ? 0 : 1;
         int scores[constants::MAX_MOVES];
         for (int i = 0; i < moves.size(); ++i) {
@@ -231,6 +238,10 @@ struct Engine {
             else if (m == killers[ply][1]) s = 790000;
             else s = history[side][m.from().index()][m.to().index()];
             scores[i] = s;
+        }
+        if (losing) {
+            *losing = moves.size();
+            for (int i = 0; i < moves.size(); ++i) if (scores[i] < -500000) --*losing;
         }
         for (int i = 1; i < moves.size(); ++i) {      // insertion sort, best first
             Move m = moves[i]; int s = scores[i], j = i - 1;
@@ -255,12 +266,14 @@ struct Engine {
             best = stand;
             movegen::legalmoves<movegen::MoveGenType::CAPTURE>(moves, board);
         }
-        order(board, moves, 0, ply);
-        for (Move m : moves) {
+        int good = 0;                                // losing captures sort to the end
+        order(board, moves, 0, ply, &good);
+        for (int i = 0; i < moves.size(); ++i) {
+            Move m = moves[i];
+            if (!inCheck && i >= good) break;
             if (!inCheck && m.typeOf() != Move::PROMOTION) {
                 int victim = m.typeOf() == Move::ENPASSANT ? 100 : value(board.at<PieceType>(m.to()));
                 if (stand + victim + 200 <= alpha) continue;
-                if (!see(board, m, 0)) continue;
             }
             board.makeMove(m);
             int score = -quiesce(board, -beta, -alpha, ply + 1);
