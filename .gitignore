@@ -9,3 +9,7 @@ __pycache__/
 python/games/
 python/candidate.json
 *.log
+
+# trained networks and data
+*.npz
+*.pt

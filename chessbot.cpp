@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 #include "chess.hpp"
+#include "nnue.hpp"
 
 using namespace chess;
 
@@ -71,7 +72,19 @@ void initMasks() {
     }
 }
 
-int evaluate(const Board& board) {
+// Finish off won endgames: drive the losing king to the edge. From White's view.
+int mopUp(const Board& board, int phase, int diff) {
+    if (phase > 10 || std::abs(diff) < 300) return 0;
+    Color winner = diff > 0 ? Color::WHITE : Color::BLACK;
+    int wk = board.kingSq(winner).index(), lk = board.kingSq(~winner).index();
+    int lf = lk & 7, lr = lk >> 3;
+    int edge = std::max(3 - lf, lf - 4) + std::max(3 - lr, lr - 4);
+    int dist = std::abs((wk & 7) - lf) + std::abs((wk >> 3) - lr);
+    int bonus = 12 * edge + 6 * (14 - dist);
+    return diff > 0 ? bonus : -bonus;
+}
+
+int handEval(const Board& board) {
     int mg = 0, eg = 0, phase = 0, material[2] = {0, 0};
     uint64_t allPawns = board.pieces(PieceType::PAWN).getBits();
     for (int c = 0; c < 2; ++c) {
@@ -109,18 +122,12 @@ int evaluate(const Board& board) {
     phase = std::min(phase, 24);
     int score = (mg * phase + eg * (24 - phase)) / 24;
 
-    int diff = material[0] - material[1];
-    if (phase <= 10 && std::abs(diff) >= 300) {       // finish off won endgames
-        Color winner = diff > 0 ? Color::WHITE : Color::BLACK;
-        int wk = board.kingSq(winner).index(), lk = board.kingSq(~winner).index();
-        int lf = lk & 7, lr = lk >> 3;
-        int edge = std::max(3 - lf, lf - 4) + std::max(3 - lr, lr - 4);
-        int dist = std::abs((wk & 7) - lf) + std::abs((wk >> 3) - lr);
-        int bonus = 12 * edge + 6 * (14 - dist);
-        score += diff > 0 ? bonus : -bonus;
-    }
+    score += mopUp(board, phase, material[0] - material[1]);
     return board.sideToMove() == Color::WHITE ? score : -score;
 }
+
+// ---------- network evaluation (used when a .nnue file is loaded) ----------
+nnue::Network network;
 
 // ---------- static exchange evaluation ----------
 // True if the capture sequence started by m wins at least `threshold` for the mover.
@@ -176,6 +183,21 @@ struct Timeout {};
 using Clock = std::chrono::steady_clock;
 
 struct Engine {
+    nnue::Accumulator acc;
+
+    int evaluate(const Board& board) {
+        if (!network.loaded) return handEval(board);
+        int score = acc.evaluate(network, board);
+        int phase = 0, diff = 0;
+        for (int p = 0; p < 5; ++p) {
+            PieceType t(static_cast<PieceType::underlying>(p));
+            int w = board.pieces(t, Color::WHITE).count(), b = board.pieces(t, Color::BLACK).count();
+            phase += PHASE[p] * (w + b);
+            diff += MG_VAL[p] * (w - b);
+        }
+        int mop = mopUp(board, phase, diff);
+        return score + (board.sideToMove() == Color::WHITE ? mop : -mop);
+    }
     std::vector<TTEntry> tt = std::vector<TTEntry>(1 << 22);   // about 64 MB
     int history[2][64][64] = {};
     Move killers[MAX_PLY + 1][2];
@@ -377,9 +399,21 @@ struct Engine {
 };
 
 // ---------- UCI ----------
-int main() {
+bool loadNetwork(Engine& engine, const std::string& path) {
+    if (!network.load(path)) return false;
+    engine.acc.reset(network);
+    engine.newGame();
+    return true;
+}
+
+int main(int, char** argv) {
     initMasks();
     auto engine = std::make_unique<Engine>();
+    // use chessbot.nnue from the engine's own folder, if there is one
+    std::string self = argv[0];
+    size_t slash = self.find_last_of("/\\");
+    std::string dir = slash == std::string::npos ? "" : self.substr(0, slash + 1);
+    bool haveNet = loadNetwork(*engine, dir + "chessbot.nnue");
     Board board;
     std::thread worker;
     auto finish = [&] { if (worker.joinable()) { engine->stop = true; worker.join(); } };
@@ -389,7 +423,20 @@ int main() {
         std::istringstream in(line);
         std::string cmd;
         in >> cmd;
-        if (cmd == "uci") std::cout << "id name Chessbot C++\nid author Aditya\nuciok" << std::endl;
+        if (cmd == "uci") std::cout << "id name Chessbot C++\nid author Aditya\n"
+            "option name EvalFile type string default chessbot.nnue\n"
+            "info string evaluation: " << (haveNet ? "network" : "hand-written") << "\nuciok" << std::endl;
+        else if (cmd == "eval") std::cout << "eval " << engine->evaluate(board) << std::endl;
+        else if (cmd == "setoption") {
+            finish();
+            std::string word, name, value;
+            in >> word >> name >> word;
+            std::getline(in >> std::ws, value);
+            if (name == "EvalFile") {
+                haveNet = loadNetwork(*engine, value);
+                if (!haveNet) std::cout << "info string could not load " << value << std::endl;
+            }
+        }
         else if (cmd == "isready") std::cout << "readyok" << std::endl;
         else if (cmd == "ucinewgame") { finish(); engine->newGame(); }
         else if (cmd == "position") {
