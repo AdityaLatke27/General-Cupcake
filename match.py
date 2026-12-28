@@ -14,7 +14,7 @@ def command(path):
     return [sys.executable, path] if path.endswith(".py") else [os.path.abspath(path)]
 
 def play(job):
-    index, a, b, seconds, clock = job
+    index, a, b, seconds, clock, threads = job
     board = chess.Board()
     for san in OPENINGS[(index // 2) % len(OPENINGS)].split():
         board.push_san(san)
@@ -24,6 +24,9 @@ def play(job):
     a_white = index % 2 == 0
     ea = chess.engine.SimpleEngine.popen_uci(command(a))
     eb = chess.engine.SimpleEngine.popen_uci(command(b))
+    for engine, n in ((ea, threads[0]), (eb, threads[1])):
+        if n > 1:
+            engine.configure({"Threads": n})
     left = {True: clock[0], False: clock[0]} if clock else None
     flagged = None
     try:
@@ -61,9 +64,11 @@ if __name__ == "__main__":
     p.add_argument("--time", type=float, default=1.0)
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--clock", help="play on a clock instead, as base+increment seconds, e.g. 5+0.05")
+    p.add_argument("--threads-a", type=int, default=1)
+    p.add_argument("--threads-b", type=int, default=1)
     args = p.parse_args()
     clock = tuple(float(x) for x in args.clock.split("+")) if args.clock else None
-    jobs = [(i, args.a, args.b, args.time, clock) for i in range(args.games)]
+    jobs = [(i, args.a, args.b, args.time, clock, (args.threads_a, args.threads_b)) for i in range(args.games)]
     with ProcessPoolExecutor(args.workers) as pool:
         results = list(pool.map(play, jobs))
     scores = [r[0] for r in results]

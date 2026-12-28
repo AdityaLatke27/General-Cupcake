@@ -179,6 +179,32 @@ bool see(const Board& board, Move m, int threshold) {
 enum Flag : uint8_t { EXACT, LOWER, UPPER };
 struct TTEntry { uint64_t key = 0; uint16_t move = 0; int16_t score = 0; int8_t depth = 0; uint8_t flag = 0; };
 
+// Transposition table shared by all threads. Each slot stores key^data, so a half-written
+// slot (two threads writing at once) simply fails to match instead of returning garbage.
+struct TT {
+    struct Slot { std::atomic<uint64_t> check{0}, data{0}; };
+    static constexpr size_t SIZE = 1 << 22;                    // about 64 MB
+    std::unique_ptr<Slot[]> slots{new Slot[SIZE]};
+
+    void clear() {
+        for (size_t i = 0; i < SIZE; ++i) { slots[i].check = 0; slots[i].data = 0; }
+    }
+    bool probe(uint64_t key, TTEntry& out) const {
+        const Slot& s = slots[key & (SIZE - 1)];
+        uint64_t d = s.data.load(std::memory_order_relaxed);
+        if ((s.check.load(std::memory_order_relaxed) ^ d) != key) return false;
+        out = TTEntry{key, uint16_t(d), int16_t(d >> 16), int8_t(d >> 32), uint8_t(d >> 40)};
+        return true;
+    }
+    void store(const TTEntry& e) {
+        uint64_t d = uint64_t(e.move) | uint64_t(uint16_t(e.score)) << 16
+                   | uint64_t(uint8_t(e.depth)) << 32 | uint64_t(e.flag) << 40;
+        Slot& s = slots[e.key & (SIZE - 1)];
+        s.data.store(d, std::memory_order_relaxed);
+        s.check.store(e.key ^ d, std::memory_order_relaxed);
+    }
+};
+
 struct Timeout {};
 using Clock = std::chrono::steady_clock;
 
@@ -204,7 +230,27 @@ struct Engine {
         slot = Cached{board.hash(), score};
         return score;
     }
-    std::vector<TTEntry> tt = std::vector<TTEntry>(1 << 22);   // about 64 MB
+    std::shared_ptr<TT> tt;
+    std::vector<std::unique_ptr<Engine>> helpers;              // extra search threads
+    bool silent = false;
+    int firstDepth = 1;
+
+    explicit Engine(std::shared_ptr<TT> table = std::make_shared<TT>()) : tt(std::move(table)) {}
+
+    void setThreads(int n) {
+        helpers.clear();
+        for (int i = 1; i < n; ++i) {
+            helpers.push_back(std::make_unique<Engine>(tt));
+            helpers.back()->silent = true;
+            helpers.back()->firstDepth = 1 + i % 2;            // so threads don't all do the same work
+        }
+        resetAccumulators();
+    }
+    void resetAccumulators() {
+        if (!network.loaded) return;
+        acc.reset(network);
+        for (auto& h : helpers) h->acc.reset(network);
+    }
     int history[2][64][64] = {};
     Move killers[MAX_PLY + 1][2];
     std::atomic<bool> stop{false};
@@ -213,7 +259,11 @@ struct Engine {
     Move rootMove{Move::NO_MOVE};
 
     void newGame() {
-        std::fill(tt.begin(), tt.end(), TTEntry{});
+        tt->clear();
+        for (auto& h : helpers) {
+            std::memset(h->history, 0, sizeof h->history);
+            std::fill(h->evals.begin(), h->evals.end(), Cached{0, 0});
+        }
         std::memset(history, 0, sizeof history);
         std::fill(evals.begin(), evals.end(), Cached{0, 0});
     }
@@ -300,9 +350,9 @@ struct Engine {
         if (depth <= 0 || ply >= MAX_PLY) return quiesce(board, alpha, beta, ply);
 
         uint64_t key = board.hash();
-        TTEntry& entry = tt[key & (tt.size() - 1)];
+        TTEntry entry;
         uint16_t ttMove = 0;
-        if (entry.key == key) {
+        if (tt->probe(key, entry)) {
             ttMove = entry.move;
             if (ply && entry.depth >= depth) {
                 int s = entry.score;
@@ -364,12 +414,24 @@ struct Engine {
         int stored = best;
         if (stored > MATE_BOUND) stored += ply; else if (stored < -MATE_BOUND) stored -= ply;
         Flag flag = best <= originalAlpha ? UPPER : best >= beta ? LOWER : EXACT;
-        entry = TTEntry{key, bestMove.move(), int16_t(stored), int8_t(std::min(depth, 127)), flag};
+        tt->store(TTEntry{key, bestMove.move(), int16_t(stored), int8_t(std::min(depth, 127)), flag});
         return best;
     }
 
     // softMs: aim for this; hardMs: never exceed; clocked: stop early if little time is left
     Move think(Board board, int64_t softMs, int64_t hardMs, bool clocked, int maxDepth) {
+        std::vector<std::thread> threads;
+        for (auto& h : helpers) {
+            h->stop = false;
+            threads.emplace_back([&h, board] { h->iterate(board, 1000000000, 1000000000, false, MAX_PLY - 1); });
+        }
+        Move best = iterate(board, softMs, hardMs, clocked, maxDepth);
+        for (auto& h : helpers) h->stop = true;
+        for (auto& t : threads) t.join();
+        return best;
+    }
+
+    Move iterate(Board board, int64_t softMs, int64_t hardMs, bool clocked, int maxDepth) {
         Movelist moves;
         movegen::legalmoves(moves, board);
         if (moves.empty()) return Move(Move::NO_MOVE);
@@ -381,7 +443,7 @@ struct Engine {
         Move best = rootMove = moves[0];
         int score = 0;
 
-        for (int depth = 1; depth <= maxDepth; ++depth) {
+        for (int depth = firstDepth; depth <= maxDepth; ++depth) {
             try {
                 // aspiration window around the previous score
                 int window = 30, alpha = -INF, beta = INF;
@@ -394,10 +456,11 @@ struct Engine {
                     window *= 3;
                 }
             } catch (const Timeout&) {
-                if (depth > 1) best = rootMove;
+                if (depth > firstDepth) best = rootMove;
                 break;
             }
             best = rootMove;
+            if (silent) continue;
             int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
             std::cout << "info depth " << depth << " score ";
             if (std::abs(score) > MATE_BOUND) {
@@ -414,7 +477,7 @@ struct Engine {
 // ---------- UCI ----------
 bool loadNetwork(Engine& engine, const std::string& path) {
     if (!network.load(path)) return false;
-    engine.acc.reset(network);
+    engine.resetAccumulators();
     engine.newGame();
     return true;
 }
@@ -438,6 +501,7 @@ int main(int, char** argv) {
         in >> cmd;
         if (cmd == "uci") std::cout << "id name Chessbot C++\nid author Aditya\n"
             "option name EvalFile type string default chessbot.nnue\n"
+            "option name Threads type spin default 1 min 1 max 256\n"
             "info string evaluation: " << (haveNet ? "network" : "hand-written") << "\nuciok" << std::endl;
         else if (cmd == "eval") std::cout << "eval " << engine->evaluate(board) << std::endl;
         else if (cmd == "setoption") {
@@ -445,6 +509,7 @@ int main(int, char** argv) {
             std::string word, name, value;
             in >> word >> name >> word;
             std::getline(in >> std::ws, value);
+            if (name == "Threads") engine->setThreads(std::max(1, std::min(256, std::atoi(value.c_str()))));
             if (name == "EvalFile") {
                 haveNet = loadNetwork(*engine, value);
                 if (!haveNet) std::cout << "info string could not load " << value << std::endl;
