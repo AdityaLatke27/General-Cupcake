@@ -37,23 +37,27 @@ First result: C++ vs Python v2, 39 wins, 1 draw, 0 losses (40 games, 0.3 s per m
 | Static exchange evaluation | 800 games, 0.1 s/move | 55.8% | yes |
 | 250 ms clock reserve (`time-reserve` branch) | 200 games, 3+0.02 | 50.5%, no time losses either side | no |
 
-## Neural evaluation (branch `nnue`, not yet proven)
+## Neural evaluation
 
-1. In Google Colab, choose a T4 GPU, upload `nnue/train.py` and run:
+The engine loads `chessbot.nnue` from its own folder. Keep the two together. Without the file it uses the
+hand-written evaluation. Typing `uci` shows which one is loaded.
 
-       from google.colab import drive; drive.mount('/content/drive')
-       !pip install chess zstandard
-       !python train.py --positions 5000000 --out /content/drive/MyDrive/chessbot
+To train a new network, use `nnue/train.py` in Google Colab (T4 GPU):
 
-2. Download `chessbot.nnue` and put it in the same folder as the compiled engine.
-3. Compare against the hand-written evaluation. Build `main` in another folder, then:
+    from google.colab import drive; drive.mount('/content/drive')
+    !pip install chess zstandard
+    !python train.py --positions 30000000 --out /content/drive/MyDrive/chessbot30m
 
-       python match.py --a ./chessbot --b path/to/main/chessbot --games 400 --time 0.1
+## Results against the hand-written evaluation
 
-Without a `.nnue` file the engine uses the hand-written evaluation. Typing `uci` shows which one is loaded.
+| Network | Test | Score | Losses on time |
+|---|---|---|---|
+| 5 million positions | 400 games, 0.1 s/move | 50.5% | |
+| 30 million positions (current) | 400 games, 0.1 s/move | 63.2% | |
+| 30 million positions (current) | 80 games, 3+0.02 | 66.9% | none |
 
 ## Next
 
-1. Train on real data and test
-2. Endgame tablebases
-3. Opening book
+1. Endgame tablebases
+2. Opening book
+3. Wider network and faster network code
