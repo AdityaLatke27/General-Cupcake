@@ -4,7 +4,7 @@ A UCI chess engine. The C++ engine is the competition bot; the Python engine is 
 
 ## Build (C++)
 
-    g++ -O3 -march=native -std=c++17 -pthread chessbot.cpp -o chessbot
+    g++ -O3 -march=native -mprefer-vector-width=512 -std=c++17 -pthread chessbot.cpp -o chessbot
 
 Windows (g++ from MSYS2): use `-o chessbot.exe -static`.
 
@@ -56,8 +56,15 @@ To train a new network, use `nnue/train.py` in Google Colab (T4 GPU):
 | 30 million positions (current) | 400 games, 0.1 s/move | 63.2% | |
 | 30 million positions (current) | 80 games, 3+0.02 | 66.9% | none |
 
+## Speed
+
+`python bench.py ./chessbot` measures speed. A pure speed change must keep the node count and moves identical.
+
+Tried and rejected: hand-written AVX2 network code (9% slower than the compiler's), and using the
+transposition table in quiescence search (47.2% over 400 games).
+
 ## Next
 
 1. Endgame tablebases
 2. Opening book
-3. Wider network and faster network code
+3. Wider network
