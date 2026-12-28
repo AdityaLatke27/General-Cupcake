@@ -377,6 +377,9 @@ struct Engine {
         Movelist moves;
         movegen::legalmoves(moves, board);
         if (moves.empty()) return inCheck ? -MATE + ply : 0;
+        bool canPrune = !pv && !inCheck && ply && depth <= 3;
+        int margin = canPrune ? evaluate(board) + 100 + 120 * depth : 0;
+        int quietsTried = 0;
         order(board, moves, ttMove, ply);
 
         int originalAlpha = alpha, best = -INF, side = board.sideToMove() == Color::WHITE ? 0 : 1;
@@ -384,6 +387,14 @@ struct Engine {
         for (int i = 0; i < moves.size(); ++i) {
             Move m = moves[i];
             bool quiet = !board.isCapture(m) && m.typeOf() != Move::PROMOTION;
+            if (canPrune && i > 0 && best > -MATE_BOUND) {
+                bool check = board.givesCheck(m) != CheckType::NO_CHECK;
+                if (quiet && !check) {
+                    if (quietsTried >= 3 + depth * depth) continue;      // late move pruning
+                    if (margin <= alpha) continue;                       // futility pruning
+                } else if (!quiet && !see(board, m, -100 * depth)) continue;
+            }
+            if (quiet) ++quietsTried;
             board.makeMove(m);
             int score;
             if (i == 0) score = -search(board, depth - 1, -beta, -alpha, ply + 1);
