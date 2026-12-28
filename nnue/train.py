@@ -42,7 +42,7 @@ def prepare(source, limit):
     idx = np.full((limit, 32), PAD, np.int16)
     stm = np.zeros(limit, np.uint8)            # 1 = black to move
     cp = np.zeros(limit, np.int16)
-    material = np.zeros(limit, np.int8)        # white minus black, for a sanity check
+    material = np.zeros(limit, np.int16)       # white minus black, for a sanity check
     n, start = 0, time.time()
     for line in lines(source):
         if n >= limit:
