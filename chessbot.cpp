@@ -253,6 +253,8 @@ struct Engine {
     }
     int history[2][64][64] = {};
     Move killers[MAX_PLY + 1][2];
+    Move counter[64][64] = {};                 // best quiet reply to the opponent's last move
+    Move played[MAX_PLY + 2];
     std::atomic<bool> stop{false};
     Clock::time_point start, hard;
     uint64_t nodes = 0;
@@ -286,6 +288,8 @@ struct Engine {
             } else if (m.typeOf() == Move::PROMOTION) s = 900000 + value(m.promotionType());
             else if (m == killers[ply][0]) s = 800000;
             else if (m == killers[ply][1]) s = 790000;
+            else if (ply && played[ply - 1].move() && m == counter[played[ply - 1].from().index()][played[ply - 1].to().index()])
+                s = 780000;
             else s = history[side][m.from().index()][m.to().index()];
             scores[i] = s;
         }
@@ -367,6 +371,7 @@ struct Engine {
             int stat = evaluate(board);
             if (depth <= 3 && stat - 120 * depth >= beta) return stat;
             if (canNull && depth >= 3 && stat >= beta && board.hasNonPawnMaterial(board.sideToMove())) {
+                played[ply] = Move(Move::NO_MOVE);
                 board.makeNullMove();
                 int s = -search(board, depth - 3 - depth / 6, -beta, -beta + 1, ply + 1, false);
                 board.unmakeNullMove();
@@ -384,6 +389,8 @@ struct Engine {
 
         int originalAlpha = alpha, best = -INF, side = board.sideToMove() == Color::WHITE ? 0 : 1;
         Move bestMove{Move::NO_MOVE};
+        Move tried[constants::MAX_MOVES];
+        int nTried = 0;
         for (int i = 0; i < moves.size(); ++i) {
             Move m = moves[i];
             bool quiet = !board.isCapture(m) && m.typeOf() != Move::PROMOTION;
@@ -395,6 +402,8 @@ struct Engine {
                 } else if (!quiet && !see(board, m, -100 * depth)) continue;
             }
             if (quiet) ++quietsTried;
+            played[ply] = m;
+            if (quiet) tried[nTried++] = m;
             board.makeMove(m);
             int score;
             if (i == 0) score = -search(board, depth - 1, -beta, -alpha, ply + 1);
@@ -415,8 +424,16 @@ struct Engine {
             if (alpha >= beta) {
                 if (quiet) {
                     if (m != killers[ply][0]) { killers[ply][1] = killers[ply][0]; killers[ply][0] = m; }
-                    int& h = history[side][m.from().index()][m.to().index()];
-                    h = std::min(h + depth * depth, 700000);
+                    int bonus = std::min(32 * depth * depth, 2000);
+                    auto learn = [&](Move q, int b) {
+                        int& h = history[side][q.from().index()][q.to().index()];
+                        h += b - h * std::abs(b) / 16384;
+                    };
+                    learn(m, bonus);
+                    for (int j = 0; j < nTried - 1; ++j)   // quiet moves searched first did not cut off
+                        learn(tried[j], -bonus);
+                    if (ply && played[ply - 1].move())
+                        counter[played[ply - 1].from().index()][played[ply - 1].to().index()] = m;
                 }
                 break;
             }
