@@ -61,6 +61,16 @@ To train a new network, use `nnue/train.py` in Google Colab (T4 GPU):
 Set the UCI option `Threads` (in a GUI, or `setoption name Threads value 8`). The default is 1.
 2 threads vs 1: 56.5% over 200 games at 0.1 s/move. Not tested with more.
 
+## Search changes (400 games each, 0.1 s/move, one thread)
+
+| Change | Score vs previous version | Kept |
+|---|---|---|
+| Late move, futility and SEE pruning | 60.0% | yes |
+| History with penalties, countermoves | 54.8% | yes |
+| Logarithmic late move reductions | 49.4% | no |
+
+All kept changes vs the version before them, on a 3+0.02 clock: 62.5% over 80 games, no time losses.
+
 ## Speed
 
 `python bench.py ./chessbot` measures speed. A pure speed change must keep the node count and moves identical.
