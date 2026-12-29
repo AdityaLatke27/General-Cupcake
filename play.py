@@ -1,6 +1,6 @@
 """Play against your bot in the browser.   python play.py
 Needs only python-chess and the compiled engine in this folder. Nothing goes online."""
-import json, os, sys, threading, webbrowser
+import json, os, subprocess, sys, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import chess, chess.engine
 
@@ -91,7 +91,14 @@ $("undo").onclick=async()=>{ if(!busy){sel=null;st=await send("/undo");draw();bo
 start();
 </script></body></html>"""
 
+def evaluation():
+    """Which evaluation the engine loaded: 'network' or 'hand-written'."""
+    out = subprocess.run([PATH], input="uci\nquit\n", capture_output=True, text=True, timeout=30).stdout
+    return "network" if "evaluation: network" in out else "hand-written"
+
 class Game:
+    warning = ""
+
     def __init__(self):
         self.engine = chess.engine.SimpleEngine.popen_uci(PATH)
         self.lock = threading.Lock()
@@ -136,7 +143,7 @@ class Game:
             status = f"Game over {outcome.result()} ({why})"
         else:
             status = ("Check! " if b.is_check() else "") + ("Your move" if not self.bot_to_move() else "Bot's move")
-        return {"fen": b.fen(), "human": self.human, "status": status, "info": self.info,
+        return {"fen": b.fen(), "human": self.human, "status": self.warning + status, "info": self.info,
                 "sans": self.sans, "last": b.peek().uci() if b.move_stack else None,
                 "legal": [] if outcome else [m.uci() for m in b.legal_moves],
                 "botToMove": self.bot_to_move()}
@@ -182,6 +189,12 @@ if __name__ == "__main__":
     if not os.path.exists(PATH):
         sys.exit(f"Engine not found: {PATH}\nCompile it first (see README.md).")
     game = Game()
+    kind = evaluation()
+    print(f"Engine evaluation: {kind}")
+    if kind != "network":
+        print("WARNING: the network did not load, so the bot is much weaker. "
+              "Recompile it, and keep chessbot.nnue in the same folder.")
+        game.warning = "WARNING: network not loaded (weak mode). "
     server = ThreadingHTTPServer(("127.0.0.1", 8000), Handler)
     print("Open http://127.0.0.1:8000   (Ctrl+C to quit)")
     webbrowser.open("http://127.0.0.1:8000")
