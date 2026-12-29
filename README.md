@@ -60,8 +60,11 @@ To train a new network, use `nnue/train.py` in Google Colab (T4 GPU):
 | Network | Test | Score | Losses on time |
 |---|---|---|---|
 | 5 million positions | 400 games, 0.1 s/move | 50.5% | |
-| 30 million positions (current) | 400 games, 0.1 s/move | 63.2% | |
-| 30 million positions (current) | 80 games, 3+0.02 | 66.9% | none |
+| 30 million positions | 400 games, 0.1 s/move | 63.2% | |
+| 30 million positions | 80 games, 3+0.02 | 66.9% | none |
+
+The current network has 512 neurons (30 million positions). Against the 256-neuron network above:
+55.2% over 400 games at 0.1 s/move.
 
 ## Multiple cores
 
@@ -89,4 +92,3 @@ transposition table in quiescence search (47.2% over 400 games).
 
 1. Endgame tablebases
 2. Opening book
-3. Wider network
