@@ -10,6 +10,13 @@ Windows (g++ from MSYS2): use `-o chessbot.exe -static`.
 
 Add the binary to any UCI GUI, such as Cute Chess.
 
+## Play against it
+
+    pip install chess
+    python play.py
+
+This opens a board in your browser. Compile the engine first. Everything runs on your computer.
+
 ## Test
 
     pip install chess
