@@ -5,7 +5,9 @@ Colab (Runtime -> Change runtime type -> T4 GPU):
     !pip install chess zstandard
     !python train.py --positions 30000000 --out /content/drive/MyDrive/chessbot
 
-Produces <out>/chessbot.nnue after every epoch. Put it next to the engine binary.
+Bigger network: add --hidden 512. Each size has its own output file and checkpoint:
+256 gives chessbot.nnue, 512 gives chessbot512.nnue. Rename it to chessbot.nnue next to the engine.
+Running the same command again resumes from the last finished epoch.
 Prepared positions are cached in <out>, so a restart skips the download.
 """
 import argparse, io, json, os, struct, time
@@ -86,14 +88,14 @@ def prepare(source, limit):
     return idx, stm, cp                         # cp is now from the mover's view
 
 class Net(torch.nn.Module):
-    def __init__(self):
+    def __init__(self, hidden=HIDDEN):
         super().__init__()
-        self.ft = torch.nn.EmbeddingBag(769, HIDDEN, mode="sum", padding_idx=PAD)
+        self.ft = torch.nn.EmbeddingBag(769, hidden, mode="sum", padding_idx=PAD)
         torch.nn.init.uniform_(self.ft.weight, -0.05, 0.05)
         with torch.no_grad():
             self.ft.weight[PAD].zero_()
-        self.bias = torch.nn.Parameter(torch.zeros(HIDDEN))
-        self.out = torch.nn.Linear(2 * HIDDEN, 1)
+        self.bias = torch.nn.Parameter(torch.zeros(hidden))
+        self.out = torch.nn.Linear(2 * hidden, 1)
 
     def forward(self, us, them):
         a = torch.clamp(self.ft(us) + self.bias, 0, 1)
@@ -104,7 +106,7 @@ def export(net, path):
     def q(t, scale, kind):
         return np.round(t.detach().cpu().numpy() * scale).astype(kind).tobytes()
     with open(path, "wb") as f:
-        f.write(b"CBN1" + struct.pack("<i", HIDDEN))
+        f.write(b"CBN1" + struct.pack("<i", net.bias.numel()))
         f.write(q(net.ft.weight[:768], QA, "<i2"))
         f.write(q(net.bias, QA, "<i2"))
         f.write(q(net.out.weight[0], QB, "<i2"))
@@ -123,6 +125,7 @@ def main():
     p.add_argument("--epochs", type=int, default=12)
     p.add_argument("--batch", type=int, default=16384)
     p.add_argument("--out", default=".")
+    p.add_argument("--hidden", type=int, default=HIDDEN, help="network width: 256, 512...")
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
     cache = os.path.join(a.out, f"positions_{a.positions}.npz")
@@ -139,9 +142,21 @@ def main():
     idx_t, stm_t, cp_t = torch.from_numpy(idx), torch.from_numpy(stm), torch.from_numpy(cp)
     n_val = max(1, len(cp) // 50)
     n_train = len(cp) - n_val
-    net = Net().to(device)
+    net = Net(a.hidden).to(device)
     opt = torch.optim.Adam(net.parameters(), lr=1e-3)
     sched = torch.optim.lr_scheduler.StepLR(opt, step_size=max(1, a.epochs // 3), gamma=0.3)
+
+    tag = "" if a.hidden == HIDDEN else str(a.hidden)
+    checkpoint = os.path.join(a.out, f"checkpoint{tag}.pt")
+    done = 0
+    if os.path.exists(checkpoint):
+        saved = torch.load(checkpoint, map_location=device)
+        if saved["positions"] == len(cp) and saved["epochs"] == a.epochs:
+            net.load_state_dict(saved["net"])
+            opt.load_state_dict(saved["opt"])
+            sched.load_state_dict(saved["sched"])
+            done = saved["done"]
+            print(f"resuming after epoch {done}")
 
     def loss_on(sel):
         w = idx_t[sel].to(device).long()
@@ -149,7 +164,7 @@ def main():
         target = torch.sigmoid(cp_t[sel].to(device).float() / SCALE)
         return ((torch.sigmoid(net(us, them)) - target) ** 2).mean()
 
-    for epoch in range(a.epochs):
+    for epoch in range(done, a.epochs):
         order = torch.randperm(n_train)
         total = 0.0
         for start in range(0, n_train, a.batch):
@@ -167,8 +182,9 @@ def main():
         with torch.no_grad():
             val = np.mean([loss_on(torch.arange(s, min(s + a.batch, len(cp)))).item()
                            for s in range(n_train, len(cp), a.batch)])
-        export(net, os.path.join(a.out, "chessbot.nnue"))
-        torch.save(net.state_dict(), os.path.join(a.out, "net.pt"))
+        export(net, os.path.join(a.out, f"chessbot{tag}.nnue"))
+        torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                    "done": epoch + 1, "epochs": a.epochs, "positions": len(cp)}, checkpoint)
         print(f"epoch {epoch + 1}/{a.epochs}  train {total / n_train:.5f}  validation {val:.5f}",
               flush=True)
 
