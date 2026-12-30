@@ -92,6 +92,19 @@ Set the UCI option `Threads` (in a GUI, or `setoption name Threads value 8`). Th
 
 All kept changes vs the version before them, on a 3+0.02 clock: 62.5% over 80 games, no time losses.
 
+Later round (400 games each):
+
+| Change | Score vs previous version | Time per move | Kept |
+|---|---|---|---|
+| Internal iterative reduction | 53.4% | 0.05 s | yes |
+| ProbCut | 53.9% | 0.05 s | yes |
+| Capture + continuation history, "improving" (with the reduction) | 51.7%, 50.5% | 0.05, 0.15 s | no |
+| Reductions by history | 47.9% | 0.05 s | no |
+| Singular extensions | 43.9%, gentler form 45.4% | 0.1, 0.15 s | no |
+| Quiet checks in quiescence | 47.5% | 0.1 s | no |
+
+The two kept changes together against the version before them: 53.0% +/- 3.9% (400 games, 0.1 s/move).
+
 ## Speed
 
 `python bench.py ./chessbot` measures speed. A pure speed change must keep the node count and moves identical.
