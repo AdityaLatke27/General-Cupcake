@@ -370,6 +370,8 @@ struct Engine {
             }
         }
 
+        if (depth >= 4 && !ttMove) --depth;          // no remembered best move: search a ply shallower
+
         bool pv = beta - alpha > 1;
         if (!inCheck && !pv && std::abs(beta) < MATE_BOUND) {
             int stat = evaluate(board);
