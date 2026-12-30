@@ -383,6 +383,20 @@ struct Engine {
                 board.unmakeNullMove();
                 if (s >= beta) return beta;
             }
+            if (depth >= 5) {
+                int target = beta + 180;
+                Movelist caps;
+                movegen::legalmoves<movegen::MoveGenType::CAPTURE>(caps, board);
+                for (const Move& m : caps) {
+                    if (!see(board, m, target - stat)) continue;
+                    played[ply] = m;
+                    board.makeMove(m);
+                    int s = -quiesce(board, -target, -target + 1, ply + 1);
+                    if (s >= target) s = -search(board, depth - 4, -target, -target + 1, ply + 1);
+                    board.unmakeMove(m);
+                    if (s >= target) return s;
+                }
+            }
         }
 
         Movelist moves;
