@@ -10,7 +10,7 @@ Bigger network: add --hidden 512. Each size has its own output file and checkpoi
 Running the same command again resumes from the last finished epoch.
 Prepared positions are cached in <out>, so a restart skips the download.
 """
-import argparse, io, json, os, struct, time
+import argparse, glob, io, json, os, struct, time
 import chess, numpy as np, torch, zstandard
 
 URL = "https://database.lichess.org/lichess_db_eval.jsonl.zst"
@@ -87,6 +87,29 @@ def prepare(source, limit):
         cp = np.where(stm == 1, -cp, cp).astype(np.int16)
     return idx, stm, cp                         # cp is now from the mover's view
 
+def load_shards(folder, limit):
+    """Positions made by prepare.py (scores already from the mover's view)."""
+    paths = sorted(p for p in glob.glob(os.path.join(folder, "shard_*.npz")) if ".tmp" not in p)
+    if not paths:
+        return None
+    sizes = []
+    for path in paths:
+        with np.load(path) as z:
+            sizes.append(len(z["cp"]))
+    total = min(sum(sizes), limit)
+    idx = np.empty((total, 32), np.int16)
+    stm, cp = np.empty(total, np.uint8), np.empty(total, np.int16)
+    at = 0
+    for path in paths:
+        if at >= total:
+            break
+        with np.load(path) as z:
+            n = min(len(z["cp"]), total - at)
+            idx[at:at + n], stm[at:at + n], cp[at:at + n] = z["idx"][:n], z["stm"][:n], z["cp"][:n]
+        at += n
+    print(f"loaded {total:,} positions from {len(paths)} shards")
+    return idx, stm, cp
+
 class Net(torch.nn.Module):
     def __init__(self, hidden=HIDDEN):
         super().__init__()
@@ -129,7 +152,10 @@ def main():
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
     cache = os.path.join(a.out, f"positions_{a.positions}.npz")
-    if os.path.exists(cache):
+    shards = load_shards(a.out, a.positions)
+    if shards:
+        idx, stm, cp = shards
+    elif os.path.exists(cache):
         z = np.load(cache)
         idx, stm, cp = z["idx"], z["stm"], z["cp"]
         print(f"loaded {len(cp):,} cached positions (delete {cache} to rebuild)")
