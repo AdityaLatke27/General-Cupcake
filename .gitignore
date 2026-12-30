@@ -13,3 +13,6 @@ python/candidate.json
 # trained networks and data
 *.npz
 *.pt
+book.bin
+syzygy/
+*.part

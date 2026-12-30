@@ -14,10 +14,12 @@
 #include <vector>
 #include "chess.hpp"
 #include "nnue.hpp"
+#include "endgame.hpp"
 
 using namespace chess;
 
 constexpr int MATE = 30000, MATE_BOUND = 29000, INF = 32000, MAX_PLY = 100;
+constexpr int TB_SCORE = 28000;   // tablebase win: above any evaluation, below a found mate
 
 // ---------- evaluation (same as Python v2) ----------
 // Tables are written as you see the board: rank 8 first, from White's side.
@@ -350,6 +352,8 @@ struct Engine {
                 return 0;
             }
         }
+        int tb;
+        if (ply && syzygy::wdl(board, tb)) return tb * (TB_SCORE - ply);
         if (inCheck && ply < MAX_PLY / 2) ++depth;
         if (depth <= 0 || ply >= MAX_PLY) return quiesce(board, alpha, beta, ply);
 
@@ -448,6 +452,13 @@ struct Engine {
 
     // softMs: aim for this; hardMs: never exceed; clocked: stop early if little time is left
     Move think(Board board, int64_t softMs, int64_t hardMs, bool clocked, int maxDepth) {
+        int tb;
+        Move exact = syzygy::root(board, tb);
+        if (exact != Move(Move::NO_MOVE)) {
+            std::cout << "info depth 1 score cp " << tb * TB_SCORE << " pv " << uci::moveToUci(exact)
+                      << " string tablebase" << std::endl;
+            return exact;
+        }
         std::vector<std::thread> threads;
         for (auto& h : helpers) {
             h->stop = false;
@@ -518,6 +529,10 @@ int main(int, char** argv) {
     size_t slash = self.find_last_of("/\\");
     std::string dir = slash == std::string::npos ? "" : self.substr(0, slash + 1);
     bool haveNet = loadNetwork(*engine, dir + "chessbot.nnue");
+    // optional book and tablebases from the same folder (get_data.py puts them there)
+    bool ownBook = true;
+    book::load(dir + "book.bin");
+    syzygy::init(dir + "syzygy");
     Board board;
     std::thread worker;
     auto finish = [&] { if (worker.joinable()) { engine->stop = true; worker.join(); } };
@@ -530,6 +545,10 @@ int main(int, char** argv) {
         if (cmd == "uci") std::cout << "id name Chessbot C++\nid author Aditya\n"
             "option name EvalFile type string default chessbot.nnue\n"
             "option name Threads type spin default 1 min 1 max 256\n"
+            "option name OwnBook type check default true\n"
+            "option name BookFile type string default book.bin\n"
+            "option name SyzygyPath type string default syzygy\n"
+            "info string book: " << book::entries.size() << " entries, tablebases: " << TB_LARGEST << " pieces\n"
             "info string evaluation: " << (haveNet ? "network" : "hand-written") << "\nuciok" << std::endl;
         else if (cmd == "eval") std::cout << "eval " << engine->evaluate(board) << std::endl;
         else if (cmd == "setoption") {
@@ -537,6 +556,9 @@ int main(int, char** argv) {
             std::string word, name, value;
             in >> word >> name >> word;
             std::getline(in >> std::ws, value);
+            if (name == "OwnBook") ownBook = value == "true";
+            if (name == "BookFile" && !book::load(value)) std::cout << "info string could not load " << value << std::endl;
+            if (name == "SyzygyPath" && !syzygy::init(value)) std::cout << "info string no tables in " << value << std::endl;
             if (name == "Threads") engine->setThreads(std::max(1, std::min(256, std::atoi(value.c_str()))));
             if (name == "EvalFile") {
                 haveNet = loadNetwork(*engine, value);
@@ -581,6 +603,13 @@ int main(int, char** argv) {
                 hard = std::max<int64_t>(5, std::min(soft * 3, avail * 6 / 10));
                 clocked = true;
             } else if (unlimited) soft = hard = 1000000000;
+            if (ownBook && !unlimited) {
+                Move m = book::probe(board);
+                if (m != Move(Move::NO_MOVE)) {
+                    std::cout << "info string book move\nbestmove " << uci::moveToUci(m) << std::endl;
+                    continue;
+                }
+            }
             engine->stop = false;
             worker = std::thread([&engine, board, soft, hard, clocked, depth] {
                 Move m = engine->think(board, soft, hard, clocked, std::min(depth, MAX_PLY - 1));

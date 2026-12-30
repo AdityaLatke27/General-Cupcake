@@ -4,7 +4,7 @@ A UCI chess engine. The C++ engine is the competition bot; the Python engine is 
 
 ## Build (C++)
 
-    g++ -O3 -march=native -mprefer-vector-width=512 -std=c++17 -pthread chessbot.cpp -o chessbot
+    g++ -O3 -march=native -mprefer-vector-width=512 -std=c++17 -pthread -Ifathom chessbot.cpp fathom/tbprobe.c -o chessbot
 
 Windows (g++ from MSYS2): use `-o chessbot.exe -static`.
 
@@ -16,6 +16,17 @@ Add the binary to any UCI GUI, such as Cute Chess.
     python play.py
 
 This opens a board in your browser. Compile the engine first. Everything runs on your computer.
+
+## Opening book and endgame tablebases (optional)
+
+    python get_data.py        # book + 3-5 piece Syzygy tables, about 1 GB
+    python get_data.py 4      # book + 3-4 piece tables only
+
+The engine picks up `book.bin` (Polyglot format) and the `syzygy` folder from its own folder. Without them it
+plays as before. UCI options: `OwnBook`, `BookFile`, `SyzygyPath`. Tablebases are probed with
+[Fathom](https://github.com/jdart1/Fathom) (MIT). Check that your competition's rules allow a book and tables.
+
+With tables loaded the engine won 70 of 70 won test endgames (KBNvK, KRPvKR, KQvKR and others, 0.05 s/move).
 
 ## Test
 
@@ -87,8 +98,3 @@ All kept changes vs the version before them, on a 3+0.02 clock: 62.5% over 80 ga
 
 Tried and rejected: hand-written AVX2 network code (9% slower than the compiler's), and using the
 transposition table in quiescence search (47.2% over 400 games).
-
-## Next
-
-1. Endgame tablebases
-2. Opening book
