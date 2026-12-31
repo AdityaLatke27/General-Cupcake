@@ -115,6 +115,16 @@ Material added to the network's score (400 games each):
 | 120% | 50% | 0.05 s | 47.8% |
 | **80% (used)** | network only | 0.1 s | **73.4% +/- 3.8%** |
 
+## King-based network (needs training)
+
+The engine reads both network kinds. To train the king-based one, starting from the current weights and reusing
+the positions already prepared in `<folder>`:
+
+    python nnue/train.py --king --hidden 512 --init chessbot.nnue --positions 30000000 --out <folder>
+
+It writes `<folder>/chessbot_king.nnue`. Rename it to `chessbot.nnue` to use it. Test it against the current
+network with `match.py` before keeping it.
+
 ## Speed
 
 `python bench.py ./chessbot` measures speed. A pure speed change must keep the node count and moves identical.

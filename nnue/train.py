@@ -8,6 +8,8 @@ Colab (Runtime -> Change runtime type -> T4 GPU):
 Bigger network: add --hidden 512. Each size has its own output file and checkpoint:
 256 gives chessbot.nnue, 512 gives chessbot512.nnue. Rename it to chessbot.nnue next to the engine.
 Running the same command again resumes from the last finished epoch.
+King-based network (writes chessbot_king.nnue), starting from your current one:
+    !python train.py --king --hidden 512 --init chessbot.nnue --positions 30000000 --out <same folder>
 Prepared positions are cached in <out>, so a restart skips the download.
 """
 import argparse, glob, io, json, os, struct, time
@@ -15,6 +17,7 @@ import chess, numpy as np, torch, zstandard
 
 URL = "https://database.lichess.org/lichess_db_eval.jsonl.zst"
 HIDDEN, PAD, SCALE, QA, QB = 256, 768, 400, 255, 64
+BUCKETS = 4                                    # king areas, as in nnue.hpp
 PIECE = {c: (0 if c.isupper() else 384) + "pnbrqk".index(c.lower()) * 64 for c in "PNBRQKpnbrqk"}
 VALUE = {"p": 1, "n": 3, "b": 3, "r": 5, "q": 9, "k": 0}
 
@@ -125,12 +128,66 @@ class Net(torch.nn.Module):
         b = torch.clamp(self.ft(them) + self.bias, 0, 1)
         return self.out(torch.cat([a, b], 1)).squeeze(1)
 
+def king_indices(f):
+    """(index into the per-king-area weights, mirrored feature) for one side's features."""
+    own_king = (f >= 320) & (f < 384)
+    king = ((f - 320) * own_king).sum(1)
+    mirrored = (king % 8) >= 4
+    king = torch.where(mirrored, king ^ 7, king)
+    rank = king // 8
+    bucket = torch.where(rank == 0, (king % 8 >= 2).long(), torch.where(rank == 1, 2, 3))
+    g = torch.where(mirrored[:, None] & (f != PAD), f ^ 7, f)
+    return torch.where(f == PAD, BUCKETS * 768, bucket[:, None] * 768 + g), g
+
+class KingNet(torch.nn.Module):
+    """Input weights = a shared part (learns from every position) + a part for the king's area."""
+    def __init__(self, hidden):
+        super().__init__()
+        self.ft = torch.nn.EmbeddingBag(769, hidden, mode="sum", padding_idx=PAD)
+        self.area = torch.nn.EmbeddingBag(BUCKETS * 768 + 1, hidden, mode="sum", padding_idx=BUCKETS * 768)
+        torch.nn.init.uniform_(self.ft.weight, -0.05, 0.05)
+        with torch.no_grad():
+            self.ft.weight[PAD].zero_()
+            self.area.weight.zero_()
+        self.bias = torch.nn.Parameter(torch.zeros(hidden))
+        self.out = torch.nn.Linear(2 * hidden, 1)
+
+    def side(self, f):
+        area, shared = king_indices(f)
+        return torch.clamp(self.ft(shared) + self.area(area) + self.bias, 0, 1)
+
+    def forward(self, us, them):
+        return self.out(torch.cat([self.side(us), self.side(them)], 1)).squeeze(1)
+
+    def limit(self):                            # keeps the integer version from overflowing
+        for t in (self.ft.weight, self.area.weight, self.bias, self.out.weight):
+            t.clamp_(-1.2, 1.2) if t is not self.out.weight else t.clamp_(-1.98, 1.98)
+
+def load_weights(net, path):
+    """Start from an existing CBN1 network of the same width instead of from random numbers."""
+    with open(path, "rb") as f:
+        assert f.read(4) == b"CBN1", "--init needs a normal (not king-based) .nnue file"
+        h = struct.unpack("<i", f.read(4))[0]
+        assert h == net.bias.numel(), f"{path} has width {h}; use --hidden {h}"
+        def read(n, scale, kind="<i2"):
+            return torch.from_numpy(np.frombuffer(f.read(n * int(kind[-1])), kind).astype(np.float32) / scale)
+        with torch.no_grad():
+            net.ft.weight[:768] = read(768 * h, QA).view(768, h)
+            net.bias[:] = read(h, QA)
+            net.out.weight[0] = read(2 * h, QB)
+            net.out.bias[:] = read(1, QA * QB, "<i4")
+
 def export(net, path):
     def q(t, scale, kind):
         return np.round(t.detach().cpu().numpy() * scale).astype(kind).tobytes()
     with open(path, "wb") as f:
-        f.write(b"CBN1" + struct.pack("<i", net.bias.numel()))
-        f.write(q(net.ft.weight[:768], QA, "<i2"))
+        if isinstance(net, KingNet):
+            f.write(b"CBN2" + struct.pack("<ii", net.bias.numel(), BUCKETS))
+            areas = net.area.weight[:BUCKETS * 768].view(BUCKETS, 768, -1)
+            f.write(q(areas + net.ft.weight[:768], QA, "<i2"))
+        else:
+            f.write(b"CBN1" + struct.pack("<i", net.bias.numel()))
+            f.write(q(net.ft.weight[:768], QA, "<i2"))
         f.write(q(net.bias, QA, "<i2"))
         f.write(q(net.out.weight[0], QB, "<i2"))
         f.write(q(net.out.bias, QA * QB, "<i4"))
@@ -149,6 +206,8 @@ def main():
     p.add_argument("--batch", type=int, default=16384)
     p.add_argument("--out", default=".")
     p.add_argument("--hidden", type=int, default=HIDDEN, help="network width: 256, 512...")
+    p.add_argument("--king", action="store_true", help="king-based network")
+    p.add_argument("--init", help="start from this .nnue file")
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
     cache = os.path.join(a.out, f"positions_{a.positions}.npz")
@@ -168,11 +227,13 @@ def main():
     idx_t, stm_t, cp_t = torch.from_numpy(idx), torch.from_numpy(stm), torch.from_numpy(cp)
     n_val = max(1, len(cp) // 50)
     n_train = len(cp) - n_val
-    net = Net(a.hidden).to(device)
+    net = (KingNet if a.king else Net)(a.hidden).to(device)
+    if a.init:
+        load_weights(net, a.init)
     opt = torch.optim.Adam(net.parameters(), lr=1e-3)
     sched = torch.optim.lr_scheduler.StepLR(opt, step_size=max(1, a.epochs // 3), gamma=0.3)
 
-    tag = "" if a.hidden == HIDDEN else str(a.hidden)
+    tag = "_king" if a.king else "" if a.hidden == HIDDEN else str(a.hidden)
     checkpoint = os.path.join(a.out, f"checkpoint{tag}.pt")
     done = 0
     if os.path.exists(checkpoint):
@@ -190,6 +251,14 @@ def main():
         target = torch.sigmoid(cp_t[sel].to(device).float() / SCALE)
         return ((torch.sigmoid(net(us, them)) - target) ** 2).mean()
 
+    def validation():
+        with torch.no_grad():
+            return np.mean([loss_on(torch.arange(s, min(s + a.batch, len(cp)))).item()
+                            for s in range(n_train, len(cp), a.batch)])
+
+    if a.init and not done:
+        print(f"validation before training {validation():.5f}  (your starting network)")
+
     for epoch in range(done, a.epochs):
         order = torch.randperm(n_train)
         total = 0.0
@@ -200,14 +269,14 @@ def main():
             loss.backward()
             opt.step()
             with torch.no_grad():              # keeps the integer version from overflowing
+                if a.king:
+                    net.limit()
                 net.ft.weight.clamp_(-1.98, 1.98)
                 net.bias.clamp_(-1.98, 1.98)
                 net.out.weight.clamp_(-1.98, 1.98)
             total += loss.item() * len(sel)
         sched.step()
-        with torch.no_grad():
-            val = np.mean([loss_on(torch.arange(s, min(s + a.batch, len(cp)))).item()
-                           for s in range(n_train, len(cp), a.batch)])
+        val = validation()
         export(net, os.path.join(a.out, f"chessbot{tag}.nnue"))
         torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
                     "done": epoch + 1, "epochs": a.epochs, "positions": len(cp)}, checkpoint)
