@@ -227,8 +227,9 @@ struct Engine {
             phase += PHASE[p] * (w + b);
             diff += MG_VAL[p] * (w - b);
         }
-        int mop = mopUp(board, phase, diff);
-        score += board.sideToMove() == Color::WHITE ? mop : -mop;
+        // the network underrates material, so add 80% of the plain piece count on top
+        int extra = mopUp(board, phase, diff) + diff * 80 / 100;
+        score += board.sideToMove() == Color::WHITE ? extra : -extra;
         slot = Cached{board.hash(), score};
         return score;
     }

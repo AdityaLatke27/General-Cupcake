@@ -105,6 +105,16 @@ Later round (400 games each):
 
 The two kept changes together against the version before them: 53.0% +/- 3.9% (400 games, 0.1 s/move).
 
+Material added to the network's score (400 games each):
+
+| Weight | Opponent | Time per move | Score |
+|---|---|---|---|
+| 25% | network only | 0.05 s | 64.4% |
+| 50% | network only | 0.05 s | 68.5% |
+| 80% | 50% | 0.05 s | 53.1% |
+| 120% | 50% | 0.05 s | 47.8% |
+| **80% (used)** | network only | 0.1 s | **73.4% +/- 3.8%** |
+
 ## Speed
 
 `python bench.py ./chessbot` measures speed. A pure speed change must keep the node count and moves identical.
