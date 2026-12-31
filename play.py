@@ -96,6 +96,18 @@ def evaluation():
     out = subprocess.run([PATH], input="uci\nquit\n", capture_output=True, text=True, timeout=30).stdout
     return "network" if "evaluation: network" in out else "hand-written"
 
+def game_over(board):
+    """The outcome, but a repetition or 50-move draw only once it has actually happened.
+    (claim_draw=True also ends the game when the next move merely could repeat.)"""
+    if board.outcome():
+        return board.outcome()
+    if board.is_repetition(3):
+        return chess.Outcome(chess.Termination.THREEFOLD_REPETITION, None)
+    if board.halfmove_clock >= 100:
+        return chess.Outcome(chess.Termination.FIFTY_MOVES, None)
+    return None
+
+
 class Game:
     warning = ""
 
@@ -113,7 +125,7 @@ class Game:
         self.board.push(move)
 
     def bot_to_move(self):
-        return (not self.board.is_game_over(claim_draw=True)
+        return (not game_over(self.board)
                 and self.board.turn != (self.human == "white"))
 
     def bot(self):
@@ -137,7 +149,7 @@ class Game:
 
     def state(self):
         b = self.board
-        outcome = b.outcome(claim_draw=True)
+        outcome = game_over(b)
         if outcome:
             why = outcome.termination.name.replace("_", " ").lower()
             status = f"Game over {outcome.result()} ({why})"
