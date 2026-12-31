@@ -32,7 +32,7 @@ button{cursor:pointer}label{display:flex;justify-content:space-between;align-ite
   <div id="status">Loading...</div><small id="info"></small>
   <label>You play <select id="color"><option value="white">White</option><option value="black">Black</option></select></label>
   <label>Bot thinks <select id="secs"><option value="0.05">0.05 s</option><option value="0.3">0.3 s</option>
-    <option value="1" selected>1 s</option><option value="3">3 s</option><option value="10">10 s</option></select></label>
+    <option value="1">1 s</option><option value="3" selected>3 s</option><option value="10">10 s</option></select></label>
   <label>Promote to <select id="promo"><option value="q">Queen</option><option value="r">Rook</option>
     <option value="b">Bishop</option><option value="n">Knight</option></select></label>
   <button id="new">New game</button><button id="undo">Take back</button>
@@ -113,8 +113,13 @@ class Game:
 
     def __init__(self):
         self.engine = chess.engine.SimpleEngine.popen_uci(PATH)
+        # search on every physical core (logical processors / 2), not just one
+        threads = max(1, (os.cpu_count() or 2) // 2)
+        if "Threads" in self.engine.options:
+            self.engine.configure({"Threads": threads})
+            print(f"Engine threads: {threads}")
         self.lock = threading.Lock()
-        self.new("white", 1.0)
+        self.new("white", 3.0)
 
     def new(self, color, seconds):
         self.board, self.sans, self.info = chess.Board(), [], ""
